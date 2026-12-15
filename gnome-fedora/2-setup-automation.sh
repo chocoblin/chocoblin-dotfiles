@@ -69,7 +69,7 @@ should_write() {
 
 echo ""
 if should_write "$CSS_FILE" "Zero-seam Ptyxis CSS"; then
-  echo "==> [1/4] Writing zero-seam Ptyxis CSS ($CSS_FILE)..."
+  echo "==> [1/5] Writing zero-seam Ptyxis CSS ($CSS_FILE)..."
   mkdir -p "$(dirname "$CSS_FILE")"
   cat << 'EOF' > "$CSS_FILE"
 /* Persistent customizations - never overwritten by Rewaita */
@@ -80,11 +80,11 @@ window .top-bar {
 }
 EOF
 else
-  echo "==> [1/4] Skipping $CSS_FILE (kept existing)."
+  echo "==> [1/5] Skipping $CSS_FILE (kept existing)."
 fi
 
 if should_write "$DAEMON_FILE" "Rewaita sync daemon"; then
-  echo "==> [2/4] Installing dynamic theme sync daemon ($DAEMON_FILE)..."
+  echo "==> [2/5] Installing dynamic theme sync daemon ($DAEMON_FILE)..."
   mkdir -p "$(dirname "$DAEMON_FILE")"
   cat << 'EOF' > "$DAEMON_FILE"
 #!/usr/bin/env python3
@@ -202,6 +202,46 @@ def get_state():
 
     return accent_hex, bg_hex, fg_hex, is_dark
 
+def set_ptyxis_palette_all_profiles():
+    uuids = set()
+    try:
+        default_prof = subprocess.check_output(
+            ["gsettings", "get", "org.gnome.Ptyxis", "default-profile-uuid"],
+            text=True,
+        ).strip().strip("'")
+        if default_prof:
+            uuids.add(default_prof)
+    except Exception:
+        pass
+
+    try:
+        prof_list = subprocess.check_output(
+            ["gsettings", "get", "org.gnome.Ptyxis", "profile-uuids"],
+            text=True,
+        ).strip()
+        for match in re.findall(r"[0-9a-fA-F-]{36}", prof_list):
+            uuids.add(match)
+    except Exception:
+        pass
+
+    try:
+        dconf_dirs = subprocess.check_output(
+            ["dconf", "list", "/org/gnome/Ptyxis/Profiles/"],
+            text=True,
+        ).splitlines()
+        for d in dconf_dirs:
+            clean = d.strip().rstrip("/")
+            if clean:
+                uuids.add(clean)
+    except Exception:
+        pass
+
+    for uid in uuids:
+        subprocess.run(
+            ["dconf", "write", f"/org/gnome/Ptyxis/Profiles/{uid}/palette", "'Rewaita-Auto'"],
+            check=False,
+        )
+
 def update_ptyxis_palette(accent_hex, bg_hex, fg_hex, is_dark):
     PALETTE_DIR.mkdir(parents=True, exist_ok=True)
     cfg = configparser.ConfigParser()
@@ -227,18 +267,7 @@ def update_ptyxis_palette(accent_hex, bg_hex, fg_hex, is_dark):
     with open(PALETTE_FILE, "w") as f:
         cfg.write(f, space_around_delimiters=False)
 
-    try:
-        prof = subprocess.check_output(
-            ["gsettings", "get", "org.gnome.Ptyxis", "default-profile-uuid"],
-            text=True,
-        ).strip().strip("'")
-        if prof:
-            subprocess.run(
-                ["dconf", "write", f"/org/gnome/Ptyxis/Profiles/{prof}/palette", "'Rewaita Auto'"],
-                check=False,
-            )
-    except Exception:
-        pass
+    set_ptyxis_palette_all_profiles()
 
 def apply_papirus(accent_hex, bg_hex, is_dark):
     src_icon = find_src_papirus()
@@ -294,11 +323,11 @@ if __name__ == "__main__":
 EOF
   chmod +x "$DAEMON_FILE"
 else
-  echo "==> [2/4] Skipping $DAEMON_FILE (kept existing)."
+  echo "==> [2/5] Skipping $DAEMON_FILE (kept existing)."
 fi
 
 if should_write "$SERVICE_FILE" "Systemd user service"; then
-  echo "==> [3/4] Setting up systemd user service ($SERVICE_FILE)..."
+  echo "==> [3/5] Setting up systemd user service ($SERVICE_FILE)..."
   mkdir -p "$(dirname "$SERVICE_FILE")"
   systemctl --user disable --now papirus-auto-accent.service >/dev/null 2>&1 || true
 
@@ -315,10 +344,20 @@ Restart=always
 WantedBy=default.target
 EOF
 else
-  echo "==> [3/4] Skipping $SERVICE_FILE (kept existing)."
+  echo "==> [3/5] Skipping $SERVICE_FILE (kept existing)."
 fi
 
-echo "==> [4/4] Reloading & starting rewaita-sync.service..."
+echo "==> [4/5] Applying adw-gtk3 & GNOME Shell User Themes..."
+gsettings set org.gnome.desktop.interface gtk-theme 'adw-gtk3' 2>/dev/null || true
+if command -v gnome-extensions >/dev/null 2>&1; then
+  gnome-extensions enable user-theme@gnome-shell-extensions.gcampax.github.com 2>/dev/null || true
+fi
+if [[ -d "$HOME/.local/share/themes/Rewaita" || -d "$HOME/.local/share/themes/rewaita" ]]; then
+  THEME_NAME=$(basename "$(ls -d "$HOME/.local/share/themes/"[Rr]ewaita | head -n 1)")
+  dconf write /org/gnome/shell/extensions/user-theme/name "'$THEME_NAME'" 2>/dev/null || true
+fi
+
+echo "==> [5/5] Reloading & starting rewaita-sync.service..."
 systemctl --user daemon-reload
 systemctl --user reset-failed >/dev/null 2>&1 || true
 systemctl --user enable --now rewaita-sync.service
@@ -326,5 +365,16 @@ systemctl --user restart rewaita-sync.service
 
 echo ""
 echo "============================================================"
-echo " Done! Run 'pkill -9 ptyxis' and reopen Ptyxis if needed."
+echo " Automation active! Remaining Manual Steps:"
+echo "============================================================"
+echo "  1. Ptyxis: Run 'pkill -9 ptyxis' and reopen so 'Rewaita-Auto'"
+echo "     takes effect across all profiles."
+echo "  2. Firefox: Fully quit and reopen Firefox to apply Firefox GNOME"
+echo "     Theme + Rewaita colors (ensure 'Generate Firefox CSS Theme'"
+echo "     is enabled in Rewaita -> Fine Tune)."
+echo "  3. GNOME Shell (if top bar didn't theme yet): Log out & back in"
+echo "     so User Themes extension loads, or select Rewaita in Tweaks."
+echo "  4. Optional extras (e.g., GDM login screen theming): Follow the"
+echo "     latest instructions on the Rewaita repo/wiki as they may change:"
+echo "     https://github.com/SwordPuffin/Rewaita"
 echo "============================================================"
